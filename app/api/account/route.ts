@@ -16,6 +16,7 @@ export async function GET() {
       // Also return open orders for convenience if needed, but usually separate endpoint
     });
   } catch (error: any) {
+    console.error('Error in GET /api/account:', error);
     return NextResponse.json({ error: error.msg || 'Failed to fetch account' }, { status: 500 });
   }
 }

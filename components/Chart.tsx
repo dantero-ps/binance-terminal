@@ -52,6 +52,7 @@ export default function Chart({ onTimeframeChange }: ChartProps) {
     text: string;
     side: 'BUY' | 'SELL' | 'LONG' | 'SHORT';
     pnl?: string;
+    roi?: string;
   }>>([]);
   
   const overlayRefs = useRef<Map<string | number, HTMLDivElement>>(new Map());
@@ -137,9 +138,6 @@ export default function Chart({ onTimeframeChange }: ChartProps) {
         console.log('Shift released');
         setIsShiftPressed(false);
         isShiftPressedRef.current = false;
-        // Clear price comparison when shift is released
-        priceComparisonRef.current = null;
-        setPriceComparison(null);
       }
     };
     
@@ -363,8 +361,8 @@ export default function Chart({ onTimeframeChange }: ChartProps) {
       if (price) {
         currentCursorPrice.current = price;
         
-        // Update price comparison tooltip if shift is pressed
-        if (isShiftPressedRef.current && priceComparisonRef.current && chartRef.current) {
+        // Update price comparison tooltip
+        if (priceComparisonRef.current && chartRef.current) {
           const updatedComparison = {
             ...priceComparisonRef.current,
             currentPrice: price,
@@ -410,6 +408,11 @@ export default function Chart({ onTimeframeChange }: ChartProps) {
                 priceComparisonRef.current = newComparison;
                 setPriceComparison(newComparison);
             } else {
+                if (priceComparisonRef.current) {
+                    priceComparisonRef.current = null;
+                    setPriceComparison(null);
+                    return;
+                }
                 // Ensure we don't accidentally set price if we just finished dragging
                 if (!isDraggingRef.current && !potentialDragRef.current) {
                      setSelectedPrice(price);
@@ -473,6 +476,7 @@ export default function Chart({ onTimeframeChange }: ChartProps) {
     // 1. Orders
     orders.forEach(order => {
         let pnl: string | undefined = undefined;
+        let roi: string | undefined = undefined;
 
         // Calculate estimated PnL if this is a closing order for the current position
         if (currentPos && parseFloat(currentPos.positionAmt) !== 0) {
@@ -493,6 +497,13 @@ export default function Chart({ onTimeframeChange }: ChartProps) {
                     : (entryPrice - orderPrice) * qty;
                 
                 pnl = rawPnl.toFixed(2);
+
+                if (leverage) {
+                    const initialMargin = (entryPrice * qty) / leverage;
+                    if (initialMargin !== 0) {
+                        roi = ((rawPnl / initialMargin) * 100).toFixed(2);
+                    }
+                }
             }
         }
 
@@ -503,6 +514,7 @@ export default function Chart({ onTimeframeChange }: ChartProps) {
             text: `${order.side} ${order.origQty}`,
             side: order.side,
             pnl: pnl,
+            roi: roi,
         });
     });
 
@@ -513,13 +525,24 @@ export default function Chart({ onTimeframeChange }: ChartProps) {
         const entryPrice = parseFloat(pos.entryPrice);
         
         let pnl: number;
+        const uPnL = parseFloat(pos.unRealizedProfit);
 
-        if (livePrice > 0) {
-            // Real-time calculation
-            // For SHORT positions, positionAmt is negative, so the formula works correctly
-            pnl = (livePrice - entryPrice) * posAmt;
+        if (livePrice > 0 && posAmt !== 0) {
+             // Real-time calculation using Exchange PnL as base
+             // impliedMarkPrice = (unRealizedProfit / amt) + entry
+             // newPnL = unRealizedProfit + (livePrice - impliedMarkPrice) * amt
+             const impliedMarkPrice = (uPnL / posAmt) + entryPrice;
+             pnl = uPnL + (livePrice - impliedMarkPrice) * posAmt;
         } else {
-            pnl = parseFloat(pos.unRealizedProfit);
+            pnl = uPnL;
+        }
+
+        let roi = 0;
+        if (entryPrice && posAmt && leverage) {
+             const initialMargin = (entryPrice * Math.abs(posAmt)) / leverage;
+             if (initialMargin !== 0) {
+                 roi = (pnl / initialMargin) * 100;
+             }
         }
         
         newOverlaysData.push({
@@ -528,7 +551,8 @@ export default function Chart({ onTimeframeChange }: ChartProps) {
             price: entryPrice,
             text: `${side} ${Math.abs(posAmt)}`,
             side: side === 'LONG' ? 'BUY' : 'SELL',
-            pnl: pnl.toFixed(2)
+            pnl: pnl.toFixed(2),
+            roi: roi.toFixed(2)
         });
     });
 
@@ -538,7 +562,7 @@ export default function Chart({ onTimeframeChange }: ChartProps) {
     // Using setTimeout(0) to ensure the DOM elements are rendered by React before we try to style them
     setTimeout(updateOverlayPositions, 0);
 
-  }, [orders, positions, symbol, updateOverlayPositions, livePrice, commissionRate]);
+  }, [orders, positions, symbol, updateOverlayPositions, livePrice, commissionRate, leverage]);
 
 
   // 3. Render Orders and Positions as Lines
@@ -1043,6 +1067,11 @@ export default function Chart({ onTimeframeChange }: ChartProps) {
                         {parseFloat(item.pnl) > 0 ? '+' : ''}{item.pnl}$
                     </span>
                 )}
+                {item.roi && (
+                    <span className={`${parseFloat(item.roi) >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'} ml-1`}>
+                        ({parseFloat(item.roi) > 0 ? '+' : ''}{item.roi}%)
+                    </span>
+                )}
                 
                 {item.type === 'POSITION' && (
                     <button 
@@ -1094,7 +1123,7 @@ export default function Chart({ onTimeframeChange }: ChartProps) {
       )}
 
       {/* Price Comparison Selection Box */}
-      {priceComparison && isShiftPressed && (
+      {priceComparison && (
         <>
           {/* Selection Rectangle */}
           <div 

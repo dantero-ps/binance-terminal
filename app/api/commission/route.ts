@@ -13,6 +13,7 @@ export async function GET(request: Request) {
     const res = await binanceRequest('/fapi/v1/commissionRate', 'GET', { symbol });
     return NextResponse.json(res);
   } catch (error: any) {
+    console.error('Error in GET /api/commission:', error);
     return NextResponse.json({ error }, { status: 500 });
   }
 }

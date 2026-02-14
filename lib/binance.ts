@@ -24,6 +24,7 @@ export const binanceRequest = async (
   const secret = process.env.BINANCE_API_SECRET;
 
   if (!apiKey || !secret) {
+    console.error('Configuration Error: BINANCE_API_KEY or BINANCE_API_SECRET is missing.');
     throw new Error('API Key or Secret missing');
   }
 
@@ -52,7 +53,19 @@ export const binanceRequest = async (
     });
     return response.data;
   } catch (error: any) {
-    console.error('Binance API Error:', error.response?.data || error.message);
-    throw error.response?.data || error;
+    if (error.response) {
+      console.error(`Binance API Error [${method} ${endpoint}]:`, {
+        status: error.response.status,
+        data: error.response.data,
+        headers: error.response.headers
+      });
+      throw error.response.data;
+    } else if (error.request) {
+       console.error(`Binance API Error [${method} ${endpoint}]: No response received`, error.request);
+       throw new Error('No response from Binance API');
+    } else {
+      console.error(`Binance API Error [${method} ${endpoint}]:`, error.message);
+      throw error;
+    }
   }
 };

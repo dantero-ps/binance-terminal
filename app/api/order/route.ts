@@ -58,12 +58,14 @@ export async function POST(request: Request) {
     if (batchOrders.length === 1) {
       // Just main order
       const res = await binanceRequest('/fapi/v1/order', 'POST', mainOrder);
+      console.log('Binance Order Response:', res);
       return NextResponse.json(res);
     } else {
       // Batch Orders
       const res = await binanceRequest('/fapi/v1/batchOrders', 'POST', {
         batchOrders: JSON.stringify(batchOrders)
       });
+      console.log('Binance Batch Order Response:', res);
 
       // Check for errors in batch response
       if (Array.isArray(res)) {
@@ -93,6 +95,7 @@ export async function DELETE(request: Request) {
 
   try {
     const res = await binanceRequest('/fapi/v1/order', 'DELETE', { symbol, orderId });
+    console.log('Binance Cancel Order Response:', res);
     return NextResponse.json(res);
   } catch (error: any) {
     return NextResponse.json({ error }, { status: 500 });
@@ -105,6 +108,7 @@ export async function PUT(request: Request) {
     // PUT /fapi/v1/order to modify order (price/quantity)
     // Needs symbol, orderId, side, quantity, price
     const res = await binanceRequest('/fapi/v1/order', 'PUT', body);
+    console.log('Binance Modify Order Response:', res);
     return NextResponse.json(res);
   } catch (error: any) {
     return NextResponse.json({ error }, { status: 500 });

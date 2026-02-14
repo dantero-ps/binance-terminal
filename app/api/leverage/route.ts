@@ -29,6 +29,7 @@ export async function GET(request: Request) {
     });
 
   } catch (error: any) {
+    console.error('Error in GET /api/leverage:', error);
     return NextResponse.json({ error: error.msg || 'Failed to fetch leverage' }, { status: 500 });
   }
 }

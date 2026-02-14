@@ -44,6 +44,8 @@ interface TradeHistory {
   realizedPnl: string;
   side: 'BUY' | 'SELL';
   time: number;
+  commission: string;
+  commissionAsset: string;
 }
 
 interface StoreState {

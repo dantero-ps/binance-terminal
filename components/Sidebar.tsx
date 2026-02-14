@@ -10,13 +10,14 @@ type InputMode = 'PRICE' | 'ROI' | 'PNL';
 import { toast } from 'sonner';
 
 export default function Sidebar() {
-  const { 
+    const { 
     symbol, setSymbol, availableSymbols, fetchSymbols,
     currentPrice, balance, leverage, maxLeverage, updateLeverage, fetchLeverage,
     orders, fetchOrders, 
     positions, fetchAccount,
     history, fetchHistory,
-    selectedPrice
+    selectedPrice,
+    commissionRate // Get commission rate
   } = useStore();
 
   const [price, setPrice] = useState('');
@@ -438,6 +439,20 @@ export default function Sidebar() {
                         const posPricePrecision = posSymbolInfo ? posSymbolInfo.pricePrecision : 2;
                         const liqPrice = parseFloat(pos.liquidationPrice);
                         
+                        let pnl = parseFloat(pos.unRealizedProfit);
+                        if (pos.symbol === symbol && currentPrice > 0) {
+                            const amt = parseFloat(pos.positionAmt);
+                            const entry = parseFloat(pos.entryPrice);
+                            // User request: Start with exchange PnL, then add price movement
+                            // impliedMarkPrice = (unRealizedProfit / amt) + entry
+                            // delta = currentPrice - impliedMarkPrice
+                            // newPnL = unRealizedProfit + (delta * amt)
+                            if (amt !== 0) {
+                                const impliedMarkPrice = (pnl / amt) + entry;
+                                pnl = pnl + (currentPrice - impliedMarkPrice) * amt;
+                            }
+                        }
+
                         return (
                         <div 
                             key={i} 
@@ -446,7 +461,25 @@ export default function Sidebar() {
                         >
                             <div className="flex justify-between mb-1">
                                 <span className={`font-bold ${pos.symbol === symbol ? 'text-[#f0b90b]' : 'text-white'}`}>{pos.symbol}</span>
-                                <span className={parseFloat(pos.unRealizedProfit) >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'}>{parseFloat(pos.unRealizedProfit).toFixed(2)} $</span>
+                                <div>
+                                    <span className={`mr-2 ${pnl >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'}`}>
+                                        {pnl.toFixed(2)} $
+                                    </span>
+                                    {(() => {
+                                        const entry = parseFloat(pos.entryPrice);
+                                        const amt = Math.abs(parseFloat(pos.positionAmt));
+                                        if (entry && amt && leverage) {
+                                            const initialMargin = (entry * amt) / leverage;
+                                            const roi = (pnl / initialMargin) * 100;
+                                            return (
+                                                <span className={roi >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
+                                                    ({roi.toFixed(2)}%)
+                                                </span>
+                                            );
+                                        }
+                                        return null;
+                                    })()}
+                                </div>
                             </div>
                             <div className="flex justify-between text-gray-400 mb-1">
                                 <span>{pos.positionAmt}</span>
@@ -465,15 +498,50 @@ export default function Sidebar() {
 
               {activeTab === 'ORDERS' && (
                   <div>
-                     {orders.length === 0 ? <div className="text-gray-600 text-xs text-center mt-4">No open orders</div> : orders.map(order => (
+                     {orders.length === 0 ? <div className="text-gray-600 text-xs text-center mt-4">No open orders</div> : orders.map(order => {
+                         let pnlInfo = null;
+                         const pos = positions.find(p => p.symbol === order.symbol);
+                         
+                         if (pos && parseFloat(pos.positionAmt) !== 0) {
+                             const posAmt = parseFloat(pos.positionAmt);
+                             const isLong = posAmt > 0;
+                             const isCloseOrder = (isLong && order.side === 'SELL') || (!isLong && order.side === 'BUY');
+                             
+                             if (isCloseOrder) {
+                                 const entryPrice = parseFloat(pos.entryPrice);
+                                 const orderPrice = parseFloat(order.price);
+                                 const qty = parseFloat(order.origQty);
+                                 
+                                 const rawPnl = isLong 
+                                     ? (orderPrice - entryPrice) * qty 
+                                     : (entryPrice - orderPrice) * qty;
+                                 
+                                 let roi = 0;
+                                 if (leverage && entryPrice && qty) {
+                                     const initialMargin = (entryPrice * qty) / leverage;
+                                     if (initialMargin !== 0) {
+                                         roi = (rawPnl / initialMargin) * 100;
+                                     }
+                                 }
+                                 
+                                 pnlInfo = (
+                                     <div className={`text-[10px] ${rawPnl >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'}`}>
+                                         {rawPnl >= 0 ? '+' : ''}{rawPnl.toFixed(2)}$ ({roi.toFixed(2)}%)
+                                     </div>
+                                 );
+                             }
+                         }
+
+                         return (
                         <div key={order.orderId} className="bg-[#2B2B43] p-2 rounded mb-2 text-xs flex justify-between items-center group">
                              <div>
                                 <span className={`font-bold ${order.side === 'BUY' ? 'text-[#26a69a]' : 'text-[#ef5350]'}`}>{order.side}</span>
                                 <span className="ml-2 text-white">{order.origQty} @ {parseFloat(order.price).toFixed(pricePrecision)}</span>
+                                {pnlInfo}
                              </div>
                              <button onClick={() => cancelOrder(order.orderId)} className="text-gray-500 hover:text-red-500"><X size={14}/></button>
                         </div>
-                     ))}
+                     )})}
                   </div>
               )}
 
@@ -481,18 +549,47 @@ export default function Sidebar() {
                   <div>
                       {history.filter(t => parseFloat(t.realizedPnl) !== 0).length === 0 ? <div className="text-gray-600 text-xs text-center mt-4">No position history</div> : 
                       history.filter(t => parseFloat(t.realizedPnl) !== 0).map((trade: any) => {
-                          const pnl = parseFloat(trade.realizedPnl);
+                          const rawPnl = parseFloat(trade.realizedPnl);
+                          let netPnl = rawPnl;
+                          
+                          // 1. Deduct Exit Commission
+                          if (trade.commissionAsset === 'USDT') {
+                              netPnl -= parseFloat(trade.commission);
+                          }
+
                           const price = parseFloat(trade.price);
                           const qty = parseFloat(trade.qty);
-                          // Calculate Entry Price
-                          // If SELL (Closing Long) -> Entry = Exit - (PnL/Qty)
-                          // If BUY (Closing Short) -> Entry = Exit + (PnL/Qty)
+                          // Calculate Entry Price using RAW PnL
                           const entryPrice = trade.side === 'SELL' 
-                             ? price - (pnl / qty)
-                             : price + (pnl / qty);
-                             
+                             ? price - (rawPnl / qty)
+                             : price + (rawPnl / qty);
+                          
+                          // 2. Estimate Entry Commission
+                          // We don't have the exact entry trade, but we can estimate.
+                          // Most users enter with Limit (Maker) and exit with Market (Taker) or Limit.
+                          // We will use the Maker Commission Rate for the entry estimate as a best-effort approximation
+                          // to match the Exchange's "Position PnL" view which deducts entry fees.
+                          if (commissionRate) {
+                              const makerRate = parseFloat(commissionRate.makerCommissionRate || "0.0002");
+                              const entryVal = entryPrice * qty;
+                              const estEntryFee = entryVal * makerRate;
+                              netPnl -= estEntryFee;
+                          } else {
+                              // Fallback if rate not loaded: 0.02%
+                              const estEntryFee = (entryPrice * qty) * 0.0002;
+                              netPnl -= estEntryFee;
+                          }
+                          
+                          let roi = 0;
+                          if (leverage && entryPrice && qty) {
+                              const initialMargin = (entryPrice * qty) / leverage;
+                              if (initialMargin !== 0) {
+                                  roi = (netPnl / initialMargin) * 100;
+                              }
+                          }
+
                           return (
-                           <div key={trade.id} className="bg-[#2B2B43]/50 p-2 rounded mb-1 text-xs border-l-2" style={{ borderColor: pnl >= 0 ? '#26a69a' : '#ef5350' }}>
+                           <div key={trade.id} className="bg-[#2B2B43]/50 p-2 rounded mb-1 text-xs border-l-2" style={{ borderColor: rawPnl >= 0 ? '#26a69a' : '#ef5350' }}>
                                <div className="flex justify-between mb-1">
                                    <span className={trade.side === 'SELL' ? 'text-[#ef5350]' : 'text-[#26a69a]'}>
                                      {trade.side === 'SELL' ? 'Long Close' : 'Short Close'}
@@ -505,8 +602,8 @@ export default function Sidebar() {
                                </div>
                                <div className="flex justify-between text-white">
                                    <span>Exit: {price.toFixed(pricePrecision)}</span>
-                                   <span className={pnl >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
-                                     PnL: {pnl.toFixed(2)} $
+                                   <span className={netPnl >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
+                                     {netPnl.toFixed(2)}$ ({roi.toFixed(2)}%)
                                    </span>
                                </div>
                            </div>
